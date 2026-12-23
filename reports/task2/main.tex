@@ -1,0 +1,396 @@
+% Для сборки нужны cover.pdf и папка figures/ в той же директории.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{caption}
+\usepackage{pdfpages}
+
+\geometry{left=2.3cm,right=2.0cm,top=2.0cm,bottom=2.0cm}
+\graphicspath{{figures/}}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.08}
+
+\begin{document}
+
+\includepdf[pages=-,pagecommand={}]{cover.pdf}
+\setcounter{page}{2}
+
+\section{Цель работы}
+
+Провести классификацию эмоций по видео из баз RAVDESS (Ryerson) и
+OMGEmotionChallenge, используя признаки, вычисленные по 68 ключевым точкам
+лица. Оценить качество по кадрам и по клипам с помощью метрик F1 и матриц
+ошибок. Дополнительно решить задачу регрессии для valence и arousal на базе
+OMGEmotionChallenge.
+
+\section{Постановка задачи}
+
+Для каждого кадра задан набор из 68 ключевых точек и метка одного из семи
+классов эмоций. Требуется построить отображение $f:\mathbb{R}^d \to C$, где
+$C$ --- множество классов, обучить классификатор на обучающей части и оценить
+его на тестовой (RAVDESS) или валидационной (OMGEmotionChallenge) части.
+
+Сравниваются разные наборы признаков и вариант с весами классов. Для
+дополнительной задачи требуется предсказать два непрерывных значения
+(valence и arousal) для каждого клипа OMG.
+
+\section{Данные}
+
+\textbf{RAVDESS (Ryerson) \cite{ravdess}.} В исходном коде нейтральный класс (метка 1)
+исключается. После фильтрации осталось 1120 клипов и 31\,011 кадров в
+обучающей части, 224 клипа и 6\,397 кадров в тестовой части. Используются
+7 классов: calm, happy, sad, angry, fearful, disgust, surprised.
+
+\textbf{OMGEmotionChallenge \cite{omg}.} Обучающая часть содержит 1954 клипа,
+валидационная --- 226 клипов. В этой работе для каждого клипа
+использовалось не более 50 кадров, поэтому в обучении получилось 95\,050
+кадров, а в валидации --- 11\,006.
+Используются 7 классов: anger, disgust, fear, happy, neutral, sad, surprise.
+Классы сильно несбалансированы (таблицы~\ref{tab:ryerson_classes}
+и~\ref{tab:omg_classes}).
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Распределение кадров RAVDESS по классам}
+\label{tab:ryerson_classes}
+\begin{tabular}{l r r}
+\toprule
+Класс (код) & Train & Test \\
+\midrule
+calm (2) & 4516 & 947 \\
+happy (3) & 4366 & 867 \\
+sad (4) & 4346 & 966 \\
+angry (5) & 4632 & 939 \\
+fearful (6) & 4258 & 884 \\
+disgust (7) & 4717 & 950 \\
+surprised (8) & 4176 & 844 \\
+\midrule
+Всего & 31\,011 & 6\,397 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Распределение кадров OMGEmotionChallenge по классам}
+\label{tab:omg_classes}
+\begin{tabular}{l r r}
+\toprule
+Класс (код) & Train & Validation \\
+\midrule
+anger (0) & 12\,863 & 1\,041 \\
+disgust (1) & 4\,530 & 880 \\
+fear (2) & 2\,591 & 500 \\
+happy (3) & 24\,800 & 3\,482 \\
+neutral (4) & 32\,962 & 3\,231 \\
+sad (5) & 16\,373 & 1\,591 \\
+surprise (6) & 931 & 281 \\
+\midrule
+Всего & 95\,050 & 11\,006 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Признаки}
+
+\subsection{Нормализация}
+
+Для каждого кадра ключевые точки центрируются по середине между центрами глаз,
+поворачиваются так, чтобы линия глаз была горизонтальной, и делятся на
+межглазничное расстояние. Это делает признаки инвариантными к положению,
+повороту и размеру лица.
+
+\subsection{Геометрические признаки}
+
+По нормализованным точкам вычисляются 20 признаков: высота бровей (2),
+коэффициенты раскрытия глаз (2), геометрия носа (5), геометрия рта (9),
+расстояние от подбородка до кончика носа и ширина лица (2). Полный набор
+приведён в коде \texttt{frame\_features}.
+
+\subsection{Временной контекст}
+
+Каждый клип --- последовательность кадров. Для каждого кадра к его 20
+признакам добавляются среднее и стандартное отклонение этих признаков по
+всему клипу. В результате признак кадра имеет размерность 60. Это учитывает
+временную динамику и уменьшает шум отдельных кадров.
+
+\subsection{Сравнение с другими признаками}
+
+Для выбора признаков были проверены разные варианты (таблица~\ref{tab:features}).
+Лучший результат показала геометрия с временным контекстом; HOG и
+нормированные координаты не дали улучшения.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Сравнение признаков на тестовой части RAVDESS (clip accuracy)}
+\label{tab:features}
+\begin{tabular}{l c c}
+\toprule
+Признаки & Размерность & Clip accuracy \\
+\midrule
+Геометрия 20 + mean/std по клипу & 40 & 0.487 \\
+Геометрия 20 + контекст (покадрово) & 60 & 0.482 \\
+HOG64 & 3528 & 0.455 \\
+HOG64 + геометрия & 3568 & 0.460 \\
+Расстояния от кончика носа (68) & 68 & 0.455 \\
+Нормированные координаты (136) & 136 & 0.362 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Классификатор}
+
+Признаки стандартизуются при помощи \texttt{StandardScaler}, затем
+используется логистическая регрессия
+(\texttt{LogisticRegression}, $C=0.1$, \texttt{max\_iter=3000}).
+Обучение выполняется на уровне кадров. Предсказание клипа получается
+медианой предсказаний его кадров --- так работает метод
+\texttt{Accuracy.by\_clips}. Для OMG дополнительно проверен вариант с
+\texttt{class\_weight=balanced}.
+
+\subsection{Метрики}
+
+Accuracy --- доля правильных ответов. Macro F1 --- среднее F1 по классам, где
+каждый класс имеет одинаковый вес. Weighted F1 --- среднее F1 с весами по
+числу объектов класса. Для несбалансированных данных важно смотреть и на
+Macro F1, и на Weighted F1. Матрицы ошибок позволяют увидеть, какие классы
+смешиваются. Метрики реализованы средствами scikit-learn \cite{sklearn}.
+
+\section{Структура реализации}
+
+\begin{itemize}
+\item \texttt{main.py} --- загрузка данных, вычисление признаков, обучение
+классификатора и расчёт метрик;
+\item \texttt{regression.py} --- дополнительная задача регрессии
+valence/arousal;
+\item \texttt{accuracy.py} --- расчёт метрик и построение матриц ошибок.
+\end{itemize}
+
+\section{Результаты}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Сводные метрики классификации}
+\label{tab:summary}
+\begin{tabular}{l l c c c}
+\toprule
+Набор & Уровень & Accuracy & Macro F1 & Weighted F1 \\
+\midrule
+RAVDESS & Кадры & 0.484 & 0.487 & 0.490 \\
+RAVDESS & Клипы & 0.482 & 0.488 & 0.488 \\
+OMG, без весов & Кадры & 0.375 & 0.188 & 0.349 \\
+OMG, без весов & Клипы & 0.376 & 0.189 & 0.351 \\
+OMG, balanced & Кадры & 0.280 & 0.214 & 0.326 \\
+OMG, balanced & Клипы & 0.283 & 0.216 & 0.329 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{RAVDESS}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Метрики по классам на RAVDESS (уровень клипов)}
+\label{tab:ryerson_f1}
+\begin{tabular}{l c c c c}
+\toprule
+Класс & Precision & Recall & F1 & Support \\
+\midrule
+calm & 0.59 & 0.41 & 0.48 & 32 \\
+happy & 0.70 & 0.50 & 0.58 & 32 \\
+sad & 0.52 & 0.50 & 0.51 & 32 \\
+angry & 1.00 & 0.38 & 0.55 & 32 \\
+fearful & 0.30 & 0.62 & 0.40 & 32 \\
+disgust & 0.50 & 0.69 & 0.58 & 32 \\
+surprised & 0.36 & 0.28 & 0.32 & 32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{ryerson_frames_cm.png}
+\caption{Матрица ошибок RAVDESS (кадры, нормированная)}
+\label{fig:ryerson_frames}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{ryerson_clips_cm.png}
+\caption{Матрица ошибок RAVDESS (клипы, нормированная)}
+\label{fig:ryerson_clips}
+\end{figure}
+
+\subsection{OMGEmotionChallenge}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Метрики по классам на OMG без весов (уровень клипов)}
+\label{tab:omg_f1}
+\begin{tabular}{l c c c c}
+\toprule
+Класс & Precision & Recall & F1 & Support \\
+\midrule
+anger & 0.09 & 0.14 & 0.11 & 21 \\
+disgust & 0.00 & 0.00 & 0.00 & 18 \\
+fear & 0.00 & 0.00 & 0.00 & 10 \\
+happy & 0.57 & 0.56 & 0.57 & 71 \\
+neutral & 0.39 & 0.54 & 0.45 & 67 \\
+sad & 0.20 & 0.18 & 0.19 & 33 \\
+surprise & 0.00 & 0.00 & 0.00 & 6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Метрики по классам на OMG с весами (уровень клипов)}
+\label{tab:omg_balanced_f1}
+\begin{tabular}{l c c c c}
+\toprule
+Класс & Precision & Recall & F1 & Support \\
+\midrule
+anger & 0.10 & 0.19 & 0.13 & 21 \\
+disgust & 0.22 & 0.33 & 0.27 & 18 \\
+fear & 0.04 & 0.10 & 0.05 & 10 \\
+happy & 0.63 & 0.41 & 0.50 & 71 \\
+neutral & 0.58 & 0.27 & 0.37 & 67 \\
+sad & 0.21 & 0.18 & 0.20 & 33 \\
+surprise & 0.00 & 0.00 & 0.00 & 6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{omg_clips_cm.png}
+\caption{Матрица ошибок OMG (клипы, без весов, нормированная)}
+\label{fig:omg_clips}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{omg_balanced_clips_cm.png}
+\caption{Матрица ошибок OMG (клипы, с весами, нормированная)}
+\label{fig:omg_balanced_clips}
+\end{figure}
+
+\section{Анализ ошибок}
+
+На RAVDESS чаще всего путаются близкие по мимике классы: surprised часто
+предсказывается как fearful (13 из 32 клипов), angry --- как fearful
+(11 из 32), sad --- как disgust (9 из 32). Класс fearful, наоборот,
+распознаётся лучше остальных (recall 0.62), а surprised --- хуже всего
+(recall 0.28).
+
+На OMG без весов модель почти всегда выбирает happy или neutral: это
+следствие сильного дисбаланса классов. Классы disgust, fear и surprise не
+имеют ни одного правильного предсказания на уровне клипов. С weights ситуация
+меняется: редкие классы получают часть верных ответов (например, disgust ---
+6 из 18), но recall частых классов (happy, neutral) заметно падает. Класс
+surprise не удалось предсказать ни в одном варианте: в валидации всего
+6 клипов этого класса.
+
+\section{Дополнительное задание: регрессия valence/arousal}
+
+Для регрессии использовались те же геометрические признаки: для каждого
+клипа взяты среднее и стандартное отклонение 20 признаков кадров (40 чисел).
+Обучающая выборка --- 1954 клипа OMG, валидационная --- 226 клипов.
+Оценка --- через \texttt{AccuracyRegression} с порогом 0.1.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Сравнение моделей регрессии на валидации OMG}
+\label{tab:regression_models}
+\begin{tabular}{l c c c c}
+\toprule
+Модель & Acc. valence, \% & Acc. arousal, \% & MAE val. & MAE ar. \\
+\midrule
+Ridge ($\alpha=1$) & 22.1 & 32.7 & 0.376 & 0.187 \\
+SVR & 22.1 & 30.5 & 0.311 & 0.182 \\
+RandomForest & 21.7 & 35.4 & 0.293 & 0.176 \\
+ExtraTrees & 20.4 & 32.7 & 0.295 & 0.176 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Итоговые результаты RandomForest (AccuracyRegression, threshold=0.1)}
+\label{tab:regression}
+\begin{tabular}{l c c c}
+\toprule
+Цель & Accuracy per clips & MAE & Ошибка выше порога (mean/std) \\
+\midrule
+Valence & 21.7\% & 0.293 & 0.261 / 0.213 \\
+Arousal & 35.4\% & 0.176 & 0.144 / 0.093 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.45\textwidth]{reg_valence.png}
+\includegraphics[width=0.45\textwidth]{reg_arousal.png}
+\caption{Предсказание valence и arousal на валидации OMG}
+\label{fig:regression}
+\end{figure}
+
+Лучший результат для arousal дал RandomForest (35.4\%); для valence разница
+между моделями небольшая (около 20--22\%), но RandomForest и SVR дают меньшую
+ошибку, чем Ridge.
+
+\section{Ограничения}
+
+\begin{itemize}
+\item OMG сильно несбалансирован; редкие классы (особенно surprise) почти не
+представлены в валидации.
+\item Для OMG использовано не более 50 кадров на клип, что ограничивает объём
+информации.
+\item Признаки только геометрические; текстура кожи, форма глаз и
+мимические морщины учитываются лишь косвенно.
+\item Классификатор линейный; нелинейные модели и CNN могут дать лучшее
+качество (лабораторные 4--6).
+\item Валидационная часть OMG использовалась как тест, поскольку отдельный
+официальный тест в работе не использовался.
+\end{itemize}
+
+\section{Выводы}
+
+\begin{itemize}
+\item Для классификации эмоций выбраны 20 геометрических признаков по 68
+ключевым точкам с добавлением временного контекста (среднее и стандартное
+отклонение по клипу).
+\item На RAVDESS удалось достичь accuracy 0.484 на кадрах и 0.482 на клипах
+(macro F1 0.487 и 0.488).
+\item На OMG accuracy составила 0.376 на клипах; качество ниже из-за сильного
+дисбаланса классов. Вариант с весами повышает macro F1 до 0.216, но снижает
+accuracy.
+\item Дополнительная регрессия показала умеренное качество: accuracy 21.7\% для
+valence и 35.4\% для arousal при пороге 0.1.
+\end{itemize}
+
+\clearpage
+\begin{thebibliography}{9}
+\bibitem{ravdess} S. R. Livingstone, F. A. Russo. The Ryerson Audio-Visual Database of Emotional Speech and Song (RAVDESS): A dynamic, multimodal set of facial and vocal expressions in North American English // PLoS ONE. 2018. Vol. 13, No. 5. e0196391.
+\bibitem{omg} P. Barros, N. Churamani, E. Lakomkin, H. Siqueira, A. Sutherland, S. Wermter. The OMG-Emotion Behavior Dataset // International Joint Conference on Neural Networks (IJCNN). 2018. P. 1--7.
+\bibitem{sklearn} F. Pedregosa et al. Scikit-learn: Machine Learning in Python // Journal of Machine Learning Research. 2011. Vol. 12. P. 2825--2830.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,312 @@
+% Для сборки нужны cover.pdf и папка figures/ в той же директории.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{caption}
+\usepackage{pdfpages}
+
+\geometry{left=2.3cm,right=2.0cm,top=2.0cm,bottom=2.0cm}
+\graphicspath{{figures/}}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.08}
+\sloppy
+
+\begin{document}
+
+\includepdf[pages=-,pagecommand={}]{cover.pdf}
+\setcounter{page}{2}
+
+\section{Цель работы}
+
+Реализовать загрузку и аугментацию изображений, построить свёрточную
+нейронную сеть для регрессии эмоций в пространстве valence/arousal и провести
+эксперименты по обучению на базе OMGEmotionChallenge. Дополнительно реализовать
+целевую функцию из работы \cite{tzirakis}.
+
+\section{Постановка задачи}
+
+Согласно циркумплексной модели Рассела \cite{russell}, эмоциональное состояние
+описывается двумя непрерывными координатами: valence (валентность) и arousal
+(возбуждение). Для каждого изображения лица заданы два целевых значения.
+Требуется построить отображение
+\begin{equation}
+f:\mathbb{R}^{H\times W\times C}\rightarrow\mathbb{R}^2,
+\end{equation}
+обучить его на обучающей части и оценить на валидационной части
+OMGEmotionChallenge. В качестве метрик используются Accuracy с порогом 0.1,
+ошибка выше порога и конкордантный коэффициент корреляции (CCC).
+
+\section{Данные}
+
+\textbf{OMGEmotionChallenge \cite{omg}.} Обучающая часть содержит 1954 клипа,
+валидационная --- 226 клипов. В данной работе для каждого клипа
+использовалось не более 8 кадров: 15\,632 обучающих и 1\,808 валидационных
+кадров. Изображения имеют размер $128\times128$ и три цветовых канала.
+
+\textbf{AFEW-VA \cite{afewva}.} Для дополнительной проверки переноса
+использовалась тестовая часть AFEW-VA (61 клип, 3\,501 кадр). Шкала
+valence/arousal в AFEW-VA отличается от OMG, поэтому перед проверкой она
+нормировалась на максимальное абсолютное значение (штатная опция парсера).
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Используемые данные}
+\label{tab:data}
+\begin{tabular}{l r r}
+\toprule
+Набор & Клипы & Кадры \\
+\midrule
+OMG train & 1954 & 15\,632 (8 на клип) \\
+OMG validation & 226 & 1\,808 (8 на клип) \\
+AFEW-VA test & 61 & 3\,501 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Предобработка изображений}
+
+В файле \texttt{pytorch/common/image\_processor.py} реализован класс
+\texttt{TorchImageProcessor}. Изображение читается через OpenCV; для
+поддержки путей с кириллицей/иероглифами используется
+\texttt{cv2.imdecode} и \texttt{np.fromfile}. Далее выполняются следующие
+преобразования:
+
+\begin{itemize}
+\item приведение к RGB;
+\item масштабирование до $128\times128$;
+\item случайное горизонтальное отражение (вероятность 0.5) при обучении;
+\item случайный cutout (вероятность 0.5, прямоугольник 10--20\% размера
+изображения) при обучении;
+\item нормализация по средним и стандартным отклонениям ImageNet:
+$[123.675,116.28,103.53]$ и $[58.395,57.12,57.375]$;
+\item возврат массива в формате CHW.
+\end{itemize}
+
+При валидации и тестировании случайные аугментации отключаются. Пакетный
+процессор \texttt{BatchProcessor4D} формирует вход вида
+$N\times C\times D\times H\times W$; для 2D-задачи $D=1$, и модель удаляет
+временную ось.
+
+\section{Архитектура CNN}
+
+Используется ResNet18 \cite{resnet}, предобученный на ImageNet. Веса
+загружаются из \texttt{torchvision}; последний полносвязный слой заменён на
+линейный слой с двумя выходами. Все слои обучаются совместно.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Основные элементы сети}
+\label{tab:arch}
+\begin{tabular}{l c}
+\toprule
+Элемент & Выход / параметры \\
+\midrule
+Вход & $3\times128\times128$ \\
+Backbone & ResNet18, 18 слоёв, 11\,177\,538 параметров \\
+Глобальный пулинг & AdaptiveAvgPool2d \\
+Выходной слой & Linear(512, 2) \\
+Выход & valence, arousal \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Функция потерь}
+
+Дополнительное задание требует реализовать objective function из работы
+\cite{tzirakis}. Для двух целей используется конкордантный коэффициент
+корреляции:
+\begin{equation}
+\operatorname{CCC}(x,y)=
+\frac{2\operatorname{cov}(x,y)}
+{\sigma_x^2+\sigma_y^2+(\mu_x-\mu_y)^2}.
+\end{equation}
+В работе применяется комбинированная функция потерь
+\begin{equation}
+L = \operatorname{MSE} + 0.1\left(1-\frac{\operatorname{CCC}(v,\hat v)
++\operatorname{CCC}(a,\hat a)}{2}\right),
+\end{equation}
+которая реализована в \texttt{pytorch/common/losses.py}. Чистый CCC-член
+соответствует дополнительному заданию; MSE добавлен для устойчивости
+оптимизации. Значение CCC усредняется по двум целям.
+
+\section{Обучение}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Параметры обучения}
+\label{tab:train}
+\begin{tabular}{l c}
+\toprule
+Параметр & Значение \\
+\midrule
+Оптимизатор & Adam \\
+Начальный learning rate & $3\cdot10^{-4}$ \\
+Weight decay & $10^{-4}$ \\
+Функция потерь & MSE + $0.1\cdot(1-\mathrm{CCC})$ \\
+Размер батча & 32 \\
+Кадров на клип & 8 \\
+Итераций & 4000 \\
+Валидация каждые & 500 итераций \\
+Сохранение каждые & 1000 итераций \\
+Планировщик & SGDR, $\gamma=0.01$ \\
+Случайное зерно & 1234 \\
+GPU & NVIDIA GeForce RTX 2060, 6 ГБ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Обучение проводилось на всех слоях предобученной сети. Параметр
+\texttt{pretrain\_weight: imagenet} включает загрузку весов ImageNet. Время
+обучения составило около 7 минут. На рисунке~\ref{fig:curves} показаны
+кривые обучения и валидации.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{training_curves.png}
+\caption{Кривые обучения: loss, Accuracy на клипах и CCC на кадрах}
+\label{fig:curves}
+\end{figure}
+
+\section{Результаты}
+
+В таблице~\ref{tab:checkpoints} приведены метрики валидации в процессе
+обучения. Лучшим по совокупности метрик оказался чекпоинт после 2000
+итераций. Оценка сохранённой модели на валидационной выборке приведена в
+таблице~\ref{tab:best}: Accuracy 19.47\% и 28.98\% на кадрах, CCC 0.271 и
+0.201; Accuracy на клипах --- 17.26\% и 30.53\% для valence и arousal
+соответственно.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Метрики валидации в процессе обучения}
+\label{tab:checkpoints}
+\begin{tabular}{c c c c c}
+\toprule
+Итерация & Val loss & Frame acc (V/A), \% & CCC (V/A) & Clip acc (V/A), \% \\
+\midrule
+1000 & 0.201 & 19.2 / 27.7 & 0.278 / 0.114 & 19.9 / 27.4 \\
+2000 & 0.192 & 19.7 / 28.8 & 0.270 / 0.200 & 16.8 / 30.5 \\
+3000 & 0.196 & 18.4 / 29.7 & 0.249 / 0.198 & 15.5 / 30.5 \\
+4000 & 0.191 & 18.8 / 27.2 & 0.251 / 0.178 & 17.3 / 27.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Лучший чекпоинт (итерация 2000), оценка сохранённой модели}
+\label{tab:best}
+\begin{tabular}{l c c}
+\toprule
+Метрика & Valence & Arousal \\
+\midrule
+Accuracy per frames & 19.469\% & 28.982\% \\
+CCC per frames & 0.271 & 0.201 \\
+MAE per frames & 0.294 & 0.201 \\
+MSE per frames & 0.137 & 0.060 \\
+Accuracy per clips & 17.257\% & 30.531\% \\
+CCC per clips & 0.276 & 0.205 \\
+MAE per clips & 0.291 & 0.199 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+На рисунке~\ref{fig:scatter} сопоставлены предсказания и истинные значения:
+видно, что модель сжимает диапазон предсказаний и даёт заметный разброс.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.86\textwidth]{validation_predictions.png}
+\caption{Предсказания сохранённого чекпоинта на валидационной выборке:
+кадры (сверху) и клипы (снизу); пунктир --- идеальная регрессия}
+\label{fig:scatter}
+\end{figure}
+
+\section{Дополнительная проверка на AFEW-VA}
+
+Для проверки переноса использовался чекпоинт 2000 на тестовой части
+AFEW-VA с нормированными метками (таблица~\ref{tab:afewva}). Результаты
+остаются низкими, особенно для arousal; CCC близок к нулю. Это объясняется
+различием домена, шкал разметки и недостаточным объёмом обучающих данных
+OMG; данный тест не использовался для выбора модели.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Результаты на AFEW-VA (нормированные метки)}
+\label{tab:afewva}
+\begin{tabular}{l c c}
+\toprule
+Метрика & Valence & Arousal \\
+\midrule
+Accuracy per frames & 24.993\% & 19.566\% \\
+CCC per frames & -0.014 & 0.079 \\
+Accuracy per clips & 27.869\% & 14.754\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Обсуждение и ограничения}
+
+\begin{itemize}
+\item Наблюдается переобучение: training loss падает до 0.01, а
+валидационный loss выходит на плато около 0.19--0.20 уже после первых
+итераций. Лучший чекпоинт — 2000, дальнейшее обучение не улучшает метрики.
+\item Использовано только 8 кадров на клип (15\,632 обучающих кадра). Это
+ускоряет эксперимент, но уменьшает объём данных.
+\item Сеть обрабатывает кадры независимо; временная динамика не
+моделируется. Это задача лабораторной 5 (3D-CNN).
+\item AFEW-VA имеет другую шкалу меток и другой домен; без переобучения
+качество остаётся низким, особенно по arousal.
+\item Accuracy с порогом 0.1 — грубая метрика; CCC (0.20--0.28) также
+показывает, что качество регрессии ограничено.
+\end{itemize}
+
+\section{Выводы}
+
+\begin{itemize}
+\item Реализованы загрузка, аугментация и нормализация изображений.
+\item Построена сеть ResNet18 с двумя выходами для valence/arousal.
+\item Реализована CCC-компонента целевой функции из статьи
+\cite{tzirakis}; обучение проводилось с MSE + 0.1 CCC.
+\item Лучший чекпоинт (2000 итераций) показал на валидации OMG Accuracy
+17.3\% (valence) и 30.5\% (arousal) на клипах, CCC 0.271 и 0.201 на кадрах.
+\item Перенос на AFEW-VA без переобучения даёт низкое качество, особенно
+по arousal, что подчёркивает важность домена и разметки.
+\end{itemize}
+
+\section{Структура реализации}
+
+\begin{itemize}
+\item \texttt{pytorch/common/image\_processor.py} --- чтение изображений,
+аугментация и нормализация;
+\item \texttt{pytorch/common/losses.py} --- MSE и CCC loss;
+\item \texttt{pytorch/VEmotionNet/models/pretrained\_net.py} --- ResNet18;
+\item \texttt{pytorch/VEmotionNet/main.py} --- обучение, валидация и
+тестирование;
+\item \texttt{labs/04\_VEmotionNet/} --- конфигурация, логи и чекпоинты;
+\item \texttt{labs/04\_VEmotionNet/evaluate\_validation.py} --- расчёт MAE/MSE
+и построение графиков предсказаний.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{russell} J. A. Russell. A circumplex model of affect // Journal of Personality and Social Psychology. 1980. Vol. 39, No. 6. P. 1161--1178.
+\bibitem{tzirakis} P. Tzirakis, G. Trigeorgis, M. A. Nicolaou, B. Schuller, S. Zafeiriou. End-to-End Multimodal Emotion Recognition using Deep Neural Networks // IEEE Journal of Selected Topics in Signal Processing. 2017. Vol. 11, No. 8. P. 1301--1309.
+\bibitem{resnet} K. He, X. Zhang, S. Ren, J. Sun. Deep Residual Learning for Image Recognition // Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR). 2016. P. 770--778.
+\bibitem{omg} P. Barros, N. Churamani, E. Lakomkin, H. Siqueira, A. Sutherland, S. Wermter. The OMG-Emotion Behavior Dataset // International Joint Conference on Neural Networks (IJCNN). 2018. P. 1--7.
+\bibitem{afewva} J. Kossaifi, G. Tzimiropoulos, S. Todorovic, M. Pantic. AFEW-VA database for valence and arousal estimation in-the-wild // Image and Vision Computing. 2017. Vol. 65. P. 23--36.
+\end{thebibliography}
+
+\end{document}

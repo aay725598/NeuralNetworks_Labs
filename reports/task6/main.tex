@@ -1,0 +1,284 @@
+% Для сборки нужны cover.pdf и папка figures/ в той же директории.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{pdfpages}
+
+\geometry{left=2.3cm,right=2.0cm,top=2.0cm,bottom=2.0cm}
+\graphicspath{{figures/}}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.08}
+\sloppy
+
+\begin{document}
+
+\includepdf[pages=-,pagecommand={}]{cover.pdf}
+\setcounter{page}{2}
+
+\section{Цель работы}
+
+Реализовать свёрточную нейронную сеть для регрессии эмоций по
+спектрограммам речи и обработать переменную длину спектрограмм с помощью
+статистического пулирования (среднее и стандартное отклонение по времени).
+
+\section{Постановка задачи}
+
+Вход — мел-спектрограмма речи, полученная из WAV-файла. В отличие от
+изображения фиксированного размера, спектрограммы имеют разную длину по
+времени:
+\begin{equation}
+X \in \mathbb{R}^{C\times F\times T},\qquad T\ \text{зависит от клипа}.
+\end{equation}
+Требуется построить 2D-CNN, которая на выходе даёт два непрерывных значения:
+valence и arousal. Для перехода от переменной длины $T$ к фиксированному
+вектору используется статистическое пулирование.
+
+\section{Данные и спектрограммы}
+
+Используется OMGEmotionChallenge \cite{omg}: 1954 обучающих и 226
+валидационных клипа. Для каждого клипа формируется одна мел-спектрограмма
+из соответствующего WAV-файла. Параметры: частота дискретизации 22050 Гц,
+$n_{\mathrm{FFT}}=1024$, hop length 256, win length 1024, 80 мел-каналов.
+
+Длительность спектрограмм различна: на валидации $T$ меняется от 91 до
+935 кадров, медиана — 694, среднее — 605,7. При формировании батча
+спектрограммы дополняются нулями до максимальной длины в батче, поэтому в
+сети учитывается маска реальных кадров.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Параметры спектрограмм}
+\label{tab:data}
+\begin{tabular}{l c}
+\toprule
+Параметр & Значение \\
+\midrule
+Частота дискретизации & 22050 Гц \\
+Число мел-каналов & 80 \\
+FFT / hop / win & 1024 / 256 / 1024 \\
+Длина $T$ на валидации & 91--935 (медиана 694) \\
+Обучающие / валидационные клипы & 1954 / 226 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Архитектура STPNet}
+
+Реализована компактная 2D-CNN из четырёх блоков «Conv $3\times3$ ---
+BatchNorm --- ReLU --- MaxPool $2\times2$». Число каналов: 32, 64, 128,
+128. После четырёх pooling-слоёв ось частот уменьшается с 80 до 5, а ось
+времени остаётся переменной. Затем применяется статистическое пулирование
+по времени, после которого полносвязные слои дают два выхода. Всего
+322\,722 параметра.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Основные элементы STPNet}
+\label{tab:arch}
+\begin{tabular}{l c}
+\toprule
+Элемент & Выход / параметры \\
+\midrule
+Вход & $1\times80\times T$ \\
+4 conv-блока & 32, 64, 128, 128 каналов \\
+После свёрток & $128\times5\times T'$ \\
+Статистическое пулирование & $2\cdot128\cdot5=1280$ \\
+Полносвязные слои & 1280 $\rightarrow$ 64 $\rightarrow$ 2 \\
+Всего параметров & 322\,722 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Статистическое пулирование}
+
+После свёрточного блока для каждого канала и каждой частотной позиции
+вычисляются среднее и стандартное отклонение по времени:
+\begin{equation}
+\mu = \frac{\sum_{t} m_t h_t}{\sum_t m_t},\qquad
+\sigma = \sqrt{\frac{\sum_t m_t (h_t-\mu)^2}{\sum_t m_t}+\varepsilon},
+\end{equation}
+где $m_t$ — маска реальных кадров, а не нулевого padding. Средние и
+стандартные отклонения объединяются (конкатенация) в один вектор. Это
+соответствует идее статистического пулирования из работы \cite{stats}.
+
+\section{Обучение}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Параметры обучения}
+\label{tab:train}
+\begin{tabular}{l c}
+\toprule
+Параметр & Значение \\
+\midrule
+Функция потерь & MSE \\
+Оптимизатор & Adam \\
+Learning rate & $10^{-3}$ \\
+Weight decay & $10^{-4}$ \\
+Батч & 32 клипа \\
+Итераций & 1000 \\
+Валидация каждые & 250 \\
+Сохранение каждые & 250 \\
+Планировщик & SGDR, $\gamma=0.01$ \\
+GPU & RTX 2060, 6 ГБ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Обучение проводилось с нуля, без предобученных весов. Общее время — около
+7 минут. Для ускорения чтения WAV использовались два процесса чтения на
+обучении и один на валидации.
+
+\section{Результаты}
+
+На рисунке~\ref{fig:curves} показаны кривые обучения. Лучшим по средней
+Accuracy на клипах оказался чекпоинт 1000; он же имеет лучший средний CCC.
+Метрики сохранённых чекпоинтов приведены в таблице~\ref{tab:checkpoints},
+лучший чекпоинт — в таблице~\ref{tab:best}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{training_curves_spectrogram.png}
+\caption{Кривые обучения STPNet: loss, Accuracy и CCC на клипах}
+\label{fig:curves}
+\end{figure}
+
+Значения в таблице~\ref{tab:checkpoints} рассчитаны для сохранённых
+чекпоинтов; кривые на рисунке~\ref{fig:curves} показывают валидацию в
+процессе обучения, поэтому возможны небольшие расхождения.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Метрики чекпоинтов на валидации}
+\label{tab:checkpoints}
+\begin{tabular}{c c c c}
+\toprule
+Итерация & Clip acc (V/A), \% & CCC (V/A) & MAE (V/A) \\
+\midrule
+250 & 24.34 / 35.84 & 0.066 / 0.154 & 0.272 / 0.176 \\
+500 & 24.78 / 34.96 & 0.096 / 0.216 & 0.268 / 0.173 \\
+750 & 23.45 / 37.61 & 0.111 / 0.205 & 0.269 / 0.173 \\
+1000 & 25.22 / 36.28 & 0.151 / 0.195 & 0.261 / 0.176 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Лучший чекпоинт (итерация 1000)}
+\label{tab:best}
+\begin{tabular}{l c c}
+\toprule
+Метрика & Valence & Arousal \\
+\midrule
+Accuracy per clips & 25.221\% & 36.283\% \\
+CCC per clips & 0.151 & 0.195 \\
+MAE per clips & 0.261 & 0.176 \\
+MSE per clips & 0.114 & 0.047 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+На рисунке~\ref{fig:scatter} показаны предсказания лучшего чекпоинта.
+Видно сжатие диапазона предсказаний и слабую связь модели с крайними
+значениями target.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{task6_validation_scatter.png}
+\caption{Предсказания чекпоинта 1000 на валидации}
+\label{fig:scatter}
+\end{figure}
+
+\section{Сравнение пулирования}
+
+Дополнительно обучена модель с обычным усреднением по времени (без
+стандартного отклонения) при тех же параметрах. На итерации 1000
+статистическое пулирование даёт более высокие Accuracy и CCC по arousal,
+а по valence Accuracy совпадает, но CCC также выше (таблица~\ref{tab:pooling}
+и рисунок~\ref{fig:pooling}). Это подтверждает пользу добавления
+стандартного отклонения к среднему.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Сравнение pooling на итерации 1000}
+\label{tab:pooling}
+\begin{tabular}{l c c}
+\toprule
+Метрика & Mean + std & Mean only \\
+\midrule
+Accuracy val / aro, \% & 25.22 / 36.28 & 25.22 / 32.30 \\
+CCC val / aro & 0.151 / 0.195 & 0.125 / 0.135 \\
+MAE val / aro & 0.261 / 0.176 & 0.265 / 0.182 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{pooling_ablation.png}
+\caption{Сравнение статистического и среднего пулирования}
+\label{fig:pooling}
+\end{figure}
+
+\section{Обсуждение и ограничения}
+
+\begin{itemize}
+\item Обучающая выборка содержит 1954 клипа; модель обучалась с нуля.
+\item Спектрограммы имеют переменную длину, поэтому используется
+статистическое пулирование с маской padding-кадров.
+\item Accuracy оказалась выше, чем у 2D-модели по кадрам, но CCC
+остаётся умеренным; предсказания сжаты к среднему.
+\item Стандартное отклонение по времени даёт заметный выигрыш по CCC,
+особенно для arousal.
+\item Внешний тест на другом аудиодомене не проводился; основная оценка —
+OMG validation.
+\item Возможные улучшения: аугментации спектрограмм, больше данных,
+более сильная архитектура и многократная валидация окон.
+\end{itemize}
+
+\section{Выводы}
+
+\begin{itemize}
+\item Реализована 2D-CNN STPNet для спектрограмм переменной длины.
+\item Реализовано статистическое пулирование: среднее и стандартное
+отклонение по времени с учётом маски.
+\item Лучший чекпоинт 1000 даёт Accuracy 25.22\% и 36.28\% на клипах,
+CCC 0.151 и 0.195.
+\item Сравнение с mean-only pooling подтверждает, что добавление
+стандартного отклонения улучшает CCC.
+\end{itemize}
+
+\section{Структура реализации}
+
+\begin{itemize}
+\item \texttt{pytorch/AEmotionNet/models/stp\_net.py} --- STPNet и masked
+statistical pooling;
+\item \texttt{pytorch/AEmotionNet/main.py} --- обучение и тестирование;
+\item \texttt{pytorch/AEmotionNet/accuracy.py} --- Accuracy3D с CCC;
+\item \texttt{pytorch/common/audio\_processor.py} --- мел-спектрограммы;
+\item \texttt{labs/06\_AEmotionNet/} --- конфигурация, логи и чекпоинты.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{omg} P. Barros, N. Churamani, E. Lakomkin, H. Siqueira, A. Sutherland, S. Wermter. The OMG-Emotion Behavior Dataset // International Joint Conference on Neural Networks (IJCNN). 2018. P. 1--7.
+\bibitem{stats} K. Okabe, T. Koshinaka, K. Shinoda. Attentive Statistics Pooling for Deep Speaker Embedding // Interspeech. 2018. P. 2252--2256.
+\bibitem{librosa} B. McFee, C. Raffel, D. Liang, D. P. W. Ellis, M. McVicar, E. Battenberg, O. Nieto. librosa: Audio and Music Signal Analysis in Python // Proceedings of the 14th Python in Science Conference. 2015. P. 18--25.
+\end{thebibliography}
+
+\end{document}

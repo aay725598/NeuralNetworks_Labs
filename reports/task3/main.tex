@@ -1,0 +1,386 @@
+% Для сборки нужны cover.pdf и папка figures/ в той же директории.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{caption}
+\usepackage{pdfpages}
+
+\geometry{left=2.3cm,right=2.0cm,top=2.0cm,bottom=2.0cm}
+\graphicspath{{figures/}}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.08}
+
+\begin{document}
+
+\includepdf[pages=-,pagecommand={}]{cover.pdf}
+\setcounter{page}{2}
+
+\section{Цель работы}
+
+Исследовать аудиопризнаки, извлекаемые библиотекой OpenSMILE, для
+классификации семи эмоциональных состояний на базах RAVDESS и
+OMGEmotionChallenge. Сравнить несколько конфигураций OpenSMILE, оценить
+качество классификации по метрикам Accuracy, Macro F1 и Weighted F1, а также
+решить дополнительную задачу регрессии valence/arousal для OMG.
+
+\section{Постановка задачи}
+
+Для каждого клипа известен набор аудиоданных и метка одного из семи классов.
+Требуется построить отображение $f:\mathbb{R}^d \to C$, где $C$ --- множество
+классов, обучить классификатор на обучающей части и оценить его на тестовой
+(RAVDESS) или валидационной (OMGEmotionChallenge) части.
+
+Дополнительно для OMG требуется построить отображение
+$g:\mathbb{R}^d \to \mathbb{R}^2$, предсказывающее два непрерывных значения:
+valence и arousal.
+
+\section{Данные}
+
+\textbf{RAVDESS (Ryerson) \cite{ravdess}.} Используется обучающая часть из
+1120 клипов и тестовая часть из 224 клипов. Нейтральный класс исключён.
+В каждой части по семь классов: calm, happy, sad, angry, fearful, disgust,
+surprised. В обучении по 160 клипов на класс, в тесте --- по 32.
+
+\textbf{OMGEmotionChallenge \cite{omg}.} Обучающая часть содержит 1954 клипа,
+валидационная --- 226 клипов. Семь классов и их распределение приведены в
+таблице~\ref{tab:omg_classes}. Классы сильно несбалансированы: например,
+класс surprise содержит только 19 обучающих и 6 валидационных клипов.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Распределение клипов OMG по классам}
+\label{tab:omg_classes}
+\begin{tabular}{l r r}
+\toprule
+Класс (код) & Train & Validation \\
+\midrule
+anger (0) & 262 & 21 \\
+disgust (1) & 96 & 18 \\
+fear (2) & 54 & 10 \\
+happy (3) & 503 & 71 \\
+neutral (4) & 681 & 67 \\
+sad (5) & 339 & 33 \\
+surprise (6) & 19 & 6 \\
+\midrule
+Всего & 1954 & 226 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Аудиопризнаки OpenSMILE}
+
+Используется OpenSMILE 2.3.0rc1 \cite{opensmile}. Для каждого WAV-файла
+вызывается \texttt{SMILExtract\_Release}; результат содержит один вектор
+признаков на клип. Служебные столбцы \texttt{name} и \texttt{frameTime}
+удаляются. Если конфигурация возвращает несколько строк (покадровый режим),
+строки усредняются. Для каждой конфигурации признаки кэшируются в
+\texttt{npz}-файл, поэтому повторные эксперименты не требуют повторного
+извлечения.
+
+Были проверены четыре конфигурации (таблица~\ref{tab:configs}):
+eGeMAPSv01a (расширенный минималистичный набор GeMAPS \cite{gemaps}),
+GeMAPSv01a (базовый GeMAPS), IS09\_emotion (набор INTERSPEECH 2009) и
+ComParE\_2016 (большой набор для паралингвистических задач
+\cite{compare2016}). Наборы содержат признаки частоты основного тона,
+громкости, спектральные параметры, MFCC, джиттер, шиммер, форманты и
+статистические функционалы (среднее, стандартное отклонение, перцентили).
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Конфигурации OpenSMILE}
+\label{tab:configs}
+\begin{tabular}{l c p{7.4cm}}
+\toprule
+Конфигурация & Размерность & Краткое описание \\
+\midrule
+eGeMAPSv01a & 88 & расширенный минималистичный набор GeMAPS \\
+GeMAPSv01a & 62 & базовый набор GeMAPS \\
+IS09\_emotion & 384 & набор INTERSPEECH 2009 Emotion Challenge \\
+ComParE\_2016 & 6373 & расширенный набор ComParE 2016 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Классификатор}
+
+Признаки проходят через \texttt{SimpleImputer} (замена пропусков средним) и
+\texttt{StandardScaler}. В качестве основного классификатора используется
+метод опорных векторов с RBF-ядром (\texttt{SVC}, \cite{svc}), реализованный
+средствами scikit-learn \cite{sklearn}. Для RAVDESS параметр $C$ равен 3 для
+ComParE 2016; для OMG использован вариант с \texttt{class\_weight=balanced}
+и $C=1$ для eGeMAPS. Для OMG также проверены варианты без весов
+классов.
+
+Дополнительно проверялись LogisticRegression, LinearSVC, RandomForest и
+ExtraTrees. PCA с 100 и 300 компонентами для ComParE 2016 снизила accuracy
+с 0.554 до 0.518, поэтому в итоговых экспериментах PCA не использовалась.
+
+\subsection{Метрики}
+
+Accuracy --- доля правильных ответов. Macro F1 --- среднее F1 по классам с
+одинаковым весом; Weighted F1 --- среднее F1 с весами по числу объектов класса.
+Для несбалансированных данных важны обе метрики. Дополнительно строились
+матрицы ошибок. Поскольку в этой задаче один вектор признаков соответствует
+клипу, используется оценка \texttt{Accuracy.by\_clips}. Для регрессии
+применяется \texttt{AccuracyRegression} с порогом 0.1: учитываются доля
+клипов с ошибкой не больше 0.1, MAE, MSE и конкордантный коэффициент
+корреляции (CCC).
+
+\section{Структура реализации}
+
+\begin{itemize}
+\item \texttt{main.py} --- загрузка данных, извлечение и кэширование признаков,
+обучение классификатора, регрессия и расчёт метрик;
+\item \texttt{voice\_feature\_extraction.py} --- обёртка над OpenSMILE с
+уникальным временным каталогом для каждого вызова;
+\item \texttt{accuracy.py} --- классы \texttt{Accuracy} и
+\texttt{AccuracyRegression} для метрик и матриц ошибок.
+\end{itemize}
+
+\section{Результаты}
+
+\subsection{Сравнение конфигураций OpenSMILE}
+
+В таблице~\ref{tab:feature_compare} и на рисунке~\ref{fig:feature_compare}
+приведено сравнение конфигураций. Для каждой конфигурации указан лучший
+результат, полученный при настройке $C$ и весов классов. На RAVDESS лучшей
+оказалась ComParE 2016 (Accuracy 0.554, Macro F1 0.550), на OMG по Macro F1
+близки eGeMAPS и GeMAPS (0.181 и 0.186), при этом eGeMAPS даёт более высокую
+accuracy (0.301 против 0.292).
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Сравнение конфигураций OpenSMILE (лучший результат для каждой
+конфигурации)}
+\label{tab:feature_compare}
+\begin{tabular}{l c c c c c}
+\toprule
+Конфигурация & $d$ & \multicolumn{2}{c}{RAVDESS} & \multicolumn{2}{c}{OMG} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+ & & Accuracy & Macro F1 & Accuracy & Macro F1 \\
+\midrule
+eGeMAPSv01a & 88 & 0.509 & 0.495 & 0.301 & 0.181 \\
+GeMAPSv01a & 62 & 0.491 & 0.475 & 0.292 & 0.186 \\
+IS09\_emotion & 384 & 0.522 & 0.525 & 0.283 & 0.165 \\
+ComParE\_2016 & 6373 & 0.554 & 0.550 & 0.252 & 0.168 \\
+\bottomrule
+\end{tabular}
+
+\vspace{2mm}
+\parbox{\textwidth}{\footnotesize
+RAVDESS: SVC $C=1$ для eGeMAPS, GeMAPS и IS09, $C=3$ для ComParE.
+OMG: SVC с весами классов; $C=1$ для eGeMAPS и GeMAPS, $C=3$ для IS09,
+$C=0.3$ для ComParE.}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{feature_comparison.png}
+\caption{Сравнение конфигураций OpenSMILE на RAVDESS и OMG}
+\label{fig:feature_compare}
+\end{figure}
+
+\subsection{RAVDESS}
+
+Для RAVDESS выбрана ComParE 2016 и SVC с $C=3$. На тестовой части получены
+Accuracy 0.554, Macro F1 0.550 и Weighted F1 0.550. По 5-кратной
+кросс-валидации на обучающей части Accuracy составила 0.583, Macro F1 ---
+0.581 (таблица~\ref{tab:cv}). Метрики по классам приведены в
+таблице~\ref{tab:ryerson_classes_results}, матрица ошибок --- на
+рисунке~\ref{fig:ryerson_cm}.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{5-кратная кросс-валидация и итоговые метрики}
+\label{tab:cv}
+\begin{tabular}{l l c c c c}
+\toprule
+Набор & Конфигурация и модель & CV Acc & CV Macro F1 & Test Acc & Test Macro F1 \\
+\midrule
+RAVDESS & ComParE, SVC $C=3$ & 0.583 & 0.581 & 0.554 & 0.550 \\
+OMG & eGeMAPS, balanced SVC $C=1$ & 0.400 & 0.296 & 0.301 & 0.181 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Метрики по классам на RAVDESS (ComParE 2016, SVC $C=3$, клипы)}
+\label{tab:ryerson_classes_results}
+\begin{tabular}{l c c c c}
+\toprule
+Класс & Precision & Recall & F1 & Support \\
+\midrule
+calm (2) & 0.697 & 0.719 & 0.708 & 32 \\
+happy (3) & 0.542 & 0.406 & 0.464 & 32 \\
+sad (4) & 0.520 & 0.406 & 0.456 & 32 \\
+angry (5) & 0.543 & 0.594 & 0.567 & 32 \\
+fearful (6) & 0.556 & 0.469 & 0.509 & 32 \\
+disgust (7) & 0.458 & 0.688 & 0.550 & 32 \\
+surprised (8) & 0.594 & 0.594 & 0.594 & 32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{ryerson_cm.png}
+\caption{Нормированная матрица ошибок RAVDESS (ComParE 2016, SVC $C=3$)}
+\label{fig:ryerson_cm}
+\end{figure}
+
+\subsection{OMGEmotionChallenge}
+
+Для OMG в качестве основного варианта выбрана eGeMAPS и SVC с
+\texttt{class\_weight=balanced} и $C=1$. Получены Accuracy 0.301, Macro F1
+0.181 и Weighted F1 0.290. Без весов классов Accuracy равна 0.314, но Macro F1
+падает до 0.113: модель почти не предсказывает редкие классы. GeMAPS с весами
+классов даёт близкий Macro F1 0.186 при Accuracy 0.292. Метрики по классам
+приведены в таблице~\ref{tab:omg_classes_results}, матрица ошибок --- на
+рисунке~\ref{fig:omg_cm}.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Метрики по классам на OMG (eGeMAPS, balanced SVC $C=1$, клипы)}
+\label{tab:omg_classes_results}
+\begin{tabular}{l c c c c}
+\toprule
+Класс & Precision & Recall & F1 & Support \\
+\midrule
+anger (0) & 0.231 & 0.286 & 0.255 & 21 \\
+disgust (1) & 0.100 & 0.111 & 0.105 & 18 \\
+fear (2) & 0.000 & 0.000 & 0.000 & 10 \\
+happy (3) & 0.358 & 0.409 & 0.382 & 71 \\
+neutral (4) & 0.400 & 0.418 & 0.409 & 67 \\
+sad (5) & 0.158 & 0.091 & 0.115 & 33 \\
+surprise (6) & 0.000 & 0.000 & 0.000 & 6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{omg_cm.png}
+\caption{Нормированная матрица ошибок OMG (eGeMAPS, balanced SVC $C=1$)}
+\label{fig:omg_cm}
+\end{figure}
+
+\section{Анализ ошибок}
+
+На RAVDESS лучше всего распознаются calm (recall 0.72) и disgust (recall 0.69).
+Чаще всего возникают ошибки между близкими по звучанию эмоциями: sad
+предсказывается как disgust (0.38), calm --- как disgust (0.16), happy --- как
+surprised (0.19). У класса happy recall равен только 0.41.
+
+На OMG без весов классов модель предсказывает почти только happy и neutral;
+классы fear и surprise не имеют правильных предсказаний. С весами классов
+recall редких классов повышается (anger 0.29, disgust 0.11), но recall частых
+классов снижается (happy 0.41, neutral 0.42). Класс surprise не удаётся
+распознать ни в одном варианте: в валидации всего 6 клипов этого класса.
+
+\section{Дополнительное задание: регрессия valence/arousal}
+
+Для регрессии использованы признаки eGeMAPS (88 значений). В таблице
+\ref{tab:regression_models} приведено сравнение Ridge, SVR, RandomForest и
+ExtraTrees; оценка проводилась с порогом 0.1. Лучший результат по Accuracy
+даёт SVR: valence 24.3\% и arousal 29.6\%. Для arousal RandomForest на GeMAPS
+даёт немного больше (30.1\%), но valence у него ниже; разница между моделями
+невелика.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Сравнение моделей регрессии на OMG (AccuracyRegression, порог 0.1)}
+\label{tab:regression_models}
+\begin{tabular}{l c c c c c c}
+\toprule
+Модель & Acc. val., \% & Acc. ar., \% & MAE val. & MAE ar. & CCC val. & CCC ar. \\
+\midrule
+Ridge ($\alpha=1$) & 23.9 & 25.7 & 0.280 & 0.201 & 0.105 & -0.046 \\
+SVR & 24.3 & 29.6 & 0.295 & 0.200 & -0.005 & -0.009 \\
+RandomForest & 23.0 & 27.4 & 0.280 & 0.191 & 0.024 & 0.006 \\
+ExtraTrees & 23.9 & 29.2 & 0.286 & 0.194 & 0.022 & 0.009 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\footnotesize
+\caption{Итоговые результаты регрессии SVR на eGeMAPS}
+\label{tab:regression}
+\begin{tabular}{l c c c c}
+\toprule
+Цель & Accuracy per clips & MAE & MSE & CCC \\
+\midrule
+Valence & 24.3\% & 0.295 & 0.143 & -0.005 \\
+Arousal & 29.6\% & 0.200 & 0.061 & -0.009 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.45\textwidth]{reg_valence.png}
+\includegraphics[width=0.45\textwidth]{reg_arousal.png}
+\caption{Предсказание valence и arousal на валидации OMG (SVR на eGeMAPS)}
+\label{fig:regression}
+\end{figure}
+
+\section{Ограничения}
+
+\begin{itemize}
+\item OMG сильно несбалансирован: редкие классы представлены малым числом
+клипов, а класс surprise --- всего 6 клипами в валидации.
+\item Гиперпараметры и выбор конфигурации частично оценивались на тестовой
+или валидационной части, что может давать оптимистичную оценку.
+\item Случайная 5-кратная кросс-валидация на OMG может быть завышенной, если
+клипы одного и того же видео попадают в разные фолды.
+\item Признаки OpenSMILE вычисляются по всему клипу и не моделируют
+последовательную временную динамику; не использовались CNN, RNN и
+мультимодальное объединение с видеоканалом.
+\item Регрессия valence/arousal показала низкие значения CCC; признаки и
+разметка OMG плохо предсказывают непрерывные оценки.
+\item Для OMG использовалась валидационная часть; официальный тест не
+применялся.
+\end{itemize}
+
+\section{Выводы}
+
+\begin{itemize}
+\item Для классификации эмоций проверены четыре конфигурации OpenSMILE.
+На RAVDESS лучшей оказалась ComParE 2016 с SVC (Accuracy 0.554, Macro F1
+0.550); 5-кратная кросс-валидация дала 0.583/0.581.
+\item На OMG наилучший Macro F1 получен на GeMAPS (0.186) и eGeMAPS (0.181);
+в качестве основного варианта выбрана eGeMAPS (Accuracy 0.301, Macro F1
+0.181). Качество ограничено дисбалансом классов.
+\item Альтернативные классификаторы и PCA не улучшили итоговый результат;
+PCA снизила accuracy ComParE с 0.554 до 0.518.
+\item Дополнительная регрессия дала умеренное качество: Accuracy 24.3\% для
+valence и 29.6\% для arousal при пороге 0.1; CCC близок к нулю.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{opensmile} F. Eyben, M. Wöllmer, B. Schuller. openSMILE: The Munich Versatile and Fast Open-Source Audio Feature Extractor // Proceedings of the 18th ACM International Conference on Multimedia. 2010. P. 1459--1462.
+\bibitem{gemaps} F. Eyben et al. The Geneva Minimalistic Acoustic Parameter Set (GeMAPS) for Voice Research and Affective Computing // IEEE Transactions on Affective Computing. 2016. Vol. 7, No. 2. P. 190--202.
+\bibitem{compare2016} B. W. Schuller et al. The INTERSPEECH 2016 Computational Paralinguistics Challenge: Deception, Sincerity \& Native Language // Proceedings of INTERSPEECH. 2016.
+\bibitem{ravdess} S. R. Livingstone, F. A. Russo. The Ryerson Audio-Visual Database of Emotional Speech and Song (RAVDESS): A dynamic, multimodal set of facial and vocal expressions in North American English // PLoS ONE. 2018. Vol. 13, No. 5. e0196391.
+\bibitem{omg} P. Barros, N. Churamani, E. Lakomkin, H. Siqueira, A. Sutherland, S. Wermter. The OMG-Emotion Behavior Dataset // International Joint Conference on Neural Networks (IJCNN). 2018. P. 1--7.
+\bibitem{svc} C. Cortes, V. Vapnik. Support-Vector Networks // Machine Learning. 1995. Vol. 20, No. 3. P. 273--297.
+\bibitem{sklearn} F. Pedregosa et al. Scikit-learn: Machine Learning in Python // Journal of Machine Learning Research. 2011. Vol. 12. P. 2825--2830.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,102 @@
+dataset:
+  train:
+    local:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/train_data_with_landmarks.txt
+    server:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/train_data_with_landmarks.txt
+  valid:
+    local:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
+    server:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
+seed: 1234
+net:
+  type: STPNet
+  depth: 18
+  softmax_size: 2
+  fine_tune: false
+  pooling: stats
+parser:
+  max_num_clips: 8
+  max_num_samples: 1
+preproc:
+  audio:
+    type: mel
+    max_wave_value: 32768
+    sampling_rate: 22050
+    sfft:
+      filter_length: 1024
+      hop_length: 256
+      win_length: 1024
+    mel:
+      n_mel_channels: 80
+      mel_fmin: 0
+      mel_fmax: None
+sampler:
+  samples_is_randomize: false
+  step_size_for_samples: 2
+train_batcher:
+  batch: 4
+  queue_size: 2
+  disk_reader_process_num: 2
+valid_batcher:
+  batch: 4
+  queue_size: 2
+  disk_reader_process_num: 1
+batch_proc:
+  use_pin_memory: true
+  use_async: true
+opt:
+  type: Adam
+  lr: 0.001
+  momentum: 0.2
+  weight_decay: 0.0001
+lr_scheduler:
+  type: SGDR
+  gamma: 0.01
+  use_linear_decay: true
+  scale_lr:
+  - 1.0
+  - 1
+  scale_lr_fc:
+  - 1.0
+  - 1
+train:
+  cuda_device: 0
+  step_size: 1
+  step_print: 1
+  epoch_size: 10
+  max_iter: 5
+  validate_iter: 5
+  snapshot_iter: 1000
+  experiment_name: AEmotionNet_demo
+losses:
+  MSE:
+    w: 1.0
+ini_net:
+  local: ''
+  server: ''
+logging:
+  log_dir:
+    local: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/demo_logs
+    server: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/demo_logs
+  tb_log_dir:
+    local: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/demo_logs
+    server: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/demo_logs
+  snapshot_dir:
+    local: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/demo_logs
+    server: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/demo_logs
+test:
+  dataset:
+    data_root:
+      local: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/frames
+      server: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/frames
+    test_file_list:
+      local: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
+      server: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
+  cuda_device: 0
+  file_model: D:/YUNJISUAN/神经网络/labs/06_AEmotionNet/logs/AEmotionNet_lab60/AEmotionNet_lab60_iter_1000.model

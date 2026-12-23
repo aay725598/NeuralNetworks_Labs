@@ -1,0 +1,36 @@
+# data and local environment
+data/
+nn38/
+opensmile-2.3.0/
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.pkl
+*.pth
+*.model
+*.log
+
+# experiment outputs and checkpoints
+logs/
+demo_logs/
+cache/
+checkpoints/
+*.ckpt
+*.pt
+*.pth
+*.pkl
+
+# archives and Office temp files
+*.zip
+*.rar
+*.7z
+~$*
+*.tmp
+
+# IDE
+.idea/
+.vscode/

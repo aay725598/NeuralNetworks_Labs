@@ -1,0 +1,321 @@
+% Для сборки нужны cover.pdf и папка figures/ в той же директории.
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T2A]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[russian]{babel}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{pdfpages}
+
+\geometry{left=2.3cm,right=2.0cm,top=2.0cm,bottom=2.0cm}
+\graphicspath{{figures/}}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.08}
+\sloppy
+
+\begin{document}
+
+\includepdf[pages=-,pagecommand={}]{cover.pdf}
+\setcounter{page}{2}
+
+\section{Цель работы}
+
+Реализовать 3D-свёрточную нейронную сеть для регрессии эмоций по
+последовательности кадров видео и исследовать влияние параметра
+\texttt{step\_size\_for\_samples} на качество. В качестве цели используются
+координаты valence и arousal.
+
+\section{Постановка задачи}
+
+В отличие от лабораторной 4, на вход сети подаётся не один кадр, а
+последовательность из $D$ кадров:
+\begin{equation}
+f:\mathbb{R}^{C\times D\times H\times W}\rightarrow\mathbb{R}^{2}.
+\end{equation}
+Требуется реализовать 3D-свёрточную архитектуру, обрабатывающую 5D-тензор
+$N\times C\times D\times H\times W$, и провести обучение на
+OMGEmotionChallenge. Дополнительно требуется предсказать и проверить влияние
+шага выборки кадров \texttt{step\_size\_for\_samples}.
+
+\section{Данные и формирование последовательностей}
+
+Используется OMGEmotionChallenge \cite{omg}: 1954 обучающих и 226
+валидационных клипов. Для каждого клипа парсер хранит до 32 кадров-кандидатов;
+сэмплер выбирает из них 4 кадра с шагом 4 и случайным начальным индексом.
+Таким образом, модель получает последовательность из 4 кадров, а целевое
+значение считается как среднее valence/arousal по выбранным кадрам.
+
+Один батч содержит 16 клипов, то есть фактический размер батча по кадрам
+равен $16\cdot4=64$ кадрам. Входной тензор имеет форму
+$16\times3\times4\times128\times128$. Для дополнительной проверки
+используется тестовая часть AFEW-VA \cite{afewva} (61 клип, 3\,501 кадр).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Данные и параметры последовательностей}
+\label{tab:data}
+\begin{tabular}{l r r r}
+\toprule
+Набор & Клипы & Кадров на клип & Кадров в батче \\
+\midrule
+OMG train & 1954 & 4 из 32 & 64 (16 клипов) \\
+OMG validation & 226 & 4 из 32 & 64 (16 клипов) \\
+AFEW-VA test & 61 & 4 & 64 (16 клипов) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Предобработка}
+
+Изображения приводятся к RGB и масштабируются до $128\times128$. При обучении
+используется случайное горизонтальное отражение; cutout отключён. Для
+предобученной на Kinetics сети применяется нормализация Kinetics:
+средние $[110.2008,100.6398,95.9947]$ и стандартные отклонения
+$[58.1477,56.4698,55.3322]$ в шкале 0--255. При валидации случайные
+преобразования отключаются.
+
+\texttt{BatchProcessor4D} собирает кадры в тензор
+$N\times C\times D\times H\times W$ и усредняет целевые значения по выбранным
+кадрам. В отличие от лабораторной 4, здесь $D=4$, поэтому используется
+3D-ветвь сети.
+
+\section{Архитектура 3D-CNN}
+
+В качестве backbone используется R3D-18 из \texttt{torchvision} \cite{r3d},
+предобученный на Kinetics-400 \cite{kinetics}. Это 3D-версия ResNet18:
+3D-свёртки, четыре стадии residual-блоков, глобальный 3D-пулинг и полносвязный
+слой. Последний слой заменён на \texttt{Linear(512, 2)}. Модель содержит
+33\,167\,298 параметров; все слои обучаются.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Основные элементы 3D-сети}
+\label{tab:arch}
+\begin{tabular}{l c}
+\toprule
+Элемент & Выход / параметры \\
+\midrule
+Вход & $3\times4\times128\times128$ \\
+Backbone & R3D-18, Kinetics-400, 33\,167\,298 параметров \\
+Пул & AdaptiveAvgPool3d \\
+Выходной слой & Linear(512, 2) \\
+Выход & valence, arousal \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Обучение}
+
+Используются MSE-лосс, оптимизатор Adam с learning rate $2\cdot10^{-4}$ и
+weight decay $10^{-4}$, батч 16 клипов, 1000 итераций. Валидация выполняется
+каждые 250 итераций, чекпоинты сохраняются также каждые 250 итераций. Все
+слои предобученной сети дообучаются. Обучение заняло около 7,5 минут на
+RTX 2060 6 ГБ.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Параметры обучения}
+\label{tab:train}
+\begin{tabular}{l c}
+\toprule
+Параметр & Значение \\
+\midrule
+Вход & $3\times4\times128\times128$ \\
+Оптимизатор & Adam \\
+Learning rate & $2\cdot10^{-4}$ \\
+Weight decay & $10^{-4}$ \\
+Батч & 16 клипов = 64 кадра \\
+Итераций & 1000 \\
+Валидация каждые & 250 \\
+Сохранение каждые & 250 \\
+Планировщик & SGDR, $\gamma=0.01$ \\
+GPU & RTX 2060, 6 ГБ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Результаты}
+
+На рисунке~\ref{fig:curves} показаны кривые обучения. Training loss быстро
+падает до $\sim0.02$, validation loss выходит на плато около 0.10--0.11.
+Метрики сохранённых чекпоинтов, полученные на фиксированном наборе окон
+(seed 1234), приведены в таблице~\ref{tab:checkpoints}. Лучшим по средней
+Accuracy на клипах оказался чекпоинт 750 (таблица~\ref{tab:best}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{training_curves_3d.png}
+\caption{Кривые обучения 3D-модели: loss, Accuracy и CCC на клипах}
+\label{fig:curves}
+\end{figure}
+
+Значения на рисунке~\ref{fig:curves} получены при валидации в процессе
+обучения, когда окна кадров выбираются случайно; в таблице~\ref{tab:checkpoints}
+для сравнения чекпоинтов использован фиксированный seed, поэтому числа могут
+немного отличаться.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Метрики чекпоинтов на валидации (фиксированный seed)}
+\label{tab:checkpoints}
+\begin{tabular}{c c c c}
+\toprule
+Итерация & Clip acc (V/A), \% & CCC (V/A) & MAE (V/A) \\
+\midrule
+250 & 23.89 / 25.22 & 0.203 / 0.065 & 0.289 / 0.211 \\
+500 & 19.47 / 27.43 & 0.153 / 0.098 & 0.310 / 0.214 \\
+750 & 20.35 / 30.97 & 0.200 / 0.154 & 0.303 / 0.204 \\
+1000 & 18.58 / 29.20 & 0.189 / 0.167 & 0.308 / 0.201 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Лучший чекпоинт (итерация 750), фиксированный seed}
+\label{tab:best}
+\begin{tabular}{l c c}
+\toprule
+Метрика & Valence & Arousal \\
+\midrule
+Accuracy per clips & 20.354\% & 30.973\% \\
+CCC per clips & 0.200 & 0.154 \\
+MAE per clips & 0.303 & 0.204 \\
+MSE per clips & 0.145 & 0.061 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+На рисунке~\ref{fig:scatter} сопоставлены предсказания и цели для лучшего
+чекпоинта. Как и в 2D-задаче, предсказания сжаты к среднему и имеют заметный
+разброс.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{task5_validation_scatter.png}
+\caption{Предсказания чекпоинта 750 на валидации (клипы)}
+\label{fig:scatter}
+\end{figure}
+
+\section{Влияние \texttt{step\_size\_for\_samples}}
+
+При глубине $D=4$ шаг $s$ задаёт расстояние между выбранными кадрами:
+$s=1$ даёт плотное окно из 4 соседних кадров, $s=4$ — окно длиной 12
+интервалов, $s=8$ — 24 интервала. Ожидаемая зависимость нелинейна: слишком
+малый шаг видит только короткую локальную динамику, слишком большой —
+пропускает быстрые изменения; обычно лучший результат даёт умеренный шаг.
+
+Для проверки было обучено три модели с $s=1,4,8$ по 750 итераций при
+одинаковых остальных параметрах. Результаты приведены в
+таблице~\ref{tab:ablation} и на рисунке~\ref{fig:ablation}. Шаг 4 дал
+лучшую среднюю Accuracy (25.66\%), шаг 8 — лучший CCC (0.223 и 0.191), но
+меньшую Accuracy. Шаг 1 оказался хуже по Accuracy, особенно для valence.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Влияние шага выборки кадров (итерация 750, фиксированный seed)}
+\label{tab:ablation}
+\begin{tabular}{c c c}
+\toprule
+$s$ & Clip acc (V/A), \% & CCC (V/A) \\
+\midrule
+1 & 14.60 / 26.55 & 0.179 / 0.178 \\
+4 & 20.35 / 30.97 & 0.200 / 0.154 \\
+8 & 20.80 / 28.32 & 0.223 / 0.191 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.86\textwidth]{step_size_ablation.png}
+\caption{Зависимость Accuracy и CCC от шага выборки кадров}
+\label{fig:ablation}
+\end{figure}
+
+\section{Дополнительная проверка на AFEW-VA}
+
+Для чекпоинта 750 была выполнена проверка на тестовой части AFEW-VA с
+нормированными метками. Получены Accuracy 31.148\% (valence) и 11.475\%
+(arousal), CCC 0.042 и $-0.029$ (таблица~\ref{tab:afewva}). Качество
+остаётся низким, особенно для arousal; это объясняется различием домена,
+другой шкалой разметки и отсутствием обучения на AFEW-VA; этот тест не
+использовался для выбора модели.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Дополнительная проверка на AFEW-VA}
+\label{tab:afewva}
+\begin{tabular}{l c c}
+\toprule
+Метрика & Valence & Arousal \\
+\midrule
+Accuracy per clips & 31.148\% & 11.475\% \\
+CCC per clips & 0.042 & $-0.029$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Обсуждение и ограничения}
+
+\begin{itemize}
+\item 3D-модель на 4 кадрах не даёт автоматического выигрыша по всем метрикам
+по сравнению с 2D-моделью: Accuracy немного выросла (для valence заметнее),
+но CCC в данной настройке ниже. Для полноценного использования времени нужно
+больше кадров.
+\item Наблюдается переобучение: training loss уходит к 0.02, validation loss
+стоит около 0.10--0.11. R3D-18 имеет 33 млн параметров при всего 1954
+обучающих клипах.
+\item Выбор 4 кадров и 32 кадров-кандидатов — компромисс по памяти и времени.
+\item Начальный кадр окна выбирается случайно; поэтому метрики валидации
+зависят от выбранного окна. Для сравнения чекпоинтов использовался
+фиксированный seed.
+\item AFEW-VA показывает сильный доменный сдвиг; модель не обучалась на
+этом наборе.
+\end{itemize}
+
+\section{Выводы}
+
+\begin{itemize}
+\item Реализована 3D-ветвь R3D-18 для входа $N\times C\times D\times H\times W$
+и обработка 5D-батчей.
+\item Лучший чекпоинт 750 даёт на валидации OMG Accuracy 20.35\% и 30.97\%
+на клипах, CCC 0.200 и 0.154.
+\item Исследовано влияние \texttt{step\_size\_for\_samples}: шаг 4 лучший по
+средней Accuracy, шаг 8 — по CCC; зависимость не монотонна.
+\item Для дальнейшего улучшения нужны больше кадров на клип, более
+качественные временные модели и, возможно, мультимодальное объединение.
+\end{itemize}
+
+\section{Структура реализации}
+
+\begin{itemize}
+\item \texttt{pytorch/VEmotionNet/models/pretrained\_net.py} --- 2D/3D-ветви
+и загрузка весов Kinetics;
+\item \texttt{pytorch/VEmotionNet/accuracy.py} --- метрики Accuracy3D и CCC;
+\item \texttt{pytorch/VEmotionNet/main.py} --- обучение и тестирование 3D;
+\item \texttt{labs/05\_VEmotionNet\_3D/} --- конфигурация, логи и чекпоинты;
+\item \texttt{evaluate\_validation\_3d.py} --- метрики и графики.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{omg} P. Barros, N. Churamani, E. Lakomkin, H. Siqueira, A. Sutherland, S. Wermter. The OMG-Emotion Behavior Dataset // International Joint Conference on Neural Networks (IJCNN). 2018. P. 1--7.
+\bibitem{afewva} J. Kossaifi, G. Tzimiropoulos, S. Todorovic, M. Pantic. AFEW-VA database for valence and arousal estimation in-the-wild // Image and Vision Computing. 2017. Vol. 65. P. 23--36.
+\bibitem{r3d} D. Tran, H. Wang, L. Torresani, J. Ray, Y. LeCun, M. Paluri. A Closer Look at Spatiotemporal Convolutions for Action Recognition // Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR). 2018. P. 6450--6459.
+\bibitem{kinetics} W. Kay, J. Carreira, K. Simonyan, B. Zhang, C. Hillier, S. Vijayanarasimhan, F. Viola, T. Green, T. Back, P. Natsev, M. Suleyman, A. Zisserman. The Kinetics Human Action Video Dataset // arXiv:1705.06950. 2017.
+\end{thebibliography}
+
+\end{document}

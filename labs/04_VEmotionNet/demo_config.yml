@@ -1,0 +1,114 @@
+dataset:
+  train:
+    local:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/train_data_with_landmarks.txt
+    server:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_TrainVideos/train_data_with_landmarks.txt
+  valid:
+    local:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
+    server:
+      data_root: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/frames
+      file_list: D:/YUNJISUAN/神经网络/data/OMGEmotionChallenge/omg_ValidVideos/valid_data_with_landmarks.txt
+seed: 1234
+net:
+  type: ResNet
+  depth: 18
+  softmax_size: 2
+  fine_tune: false
+  pretrain_weight: imagenet
+parser:
+  max_num_clips: 50
+  max_num_samples: 8
+preproc:
+  data_frame:
+    width: 128
+    height: 128
+    depth: 1
+  is_color: true
+  mean:
+  - 123.675
+  - 116.28
+  - 103.53
+  scale:
+  - 0.01712475383166367
+  - 0.01750700280112045
+  - 0.01742919389978212
+  crop_size: 128
+  aug:
+    pad: 0
+    color: RGB
+    use_cutout: true
+    use_mirroring: true
+    use_random_crop: false
+    use_center_crop: false
+    use_random_gray: false
+sampler:
+  samples_is_randomize: false
+  step_size_for_samples: 4
+train_batcher:
+  batch: 32
+  queue_size: 5
+  disk_reader_process_num: 1
+valid_batcher:
+  batch: 32
+  queue_size: 5
+  disk_reader_process_num: 1
+batch_proc:
+  use_pin_memory: true
+  use_async: true
+opt:
+  type: Adam
+  lr: 0.0003
+  momentum: 0.2
+  weight_decay: 0.0001
+lr_scheduler:
+  type: SGDR
+  gamma: 0.01
+  use_linear_decay: true
+  scale_lr:
+  - 1.0
+  - 1
+  scale_lr_fc:
+  - 1.0
+  - 1
+train:
+  cuda_device: 0
+  step_size: 100
+  step_print: 1
+  epoch_size: 2000
+  max_iter: 5
+  validate_iter: 5
+  snapshot_iter: 1000
+  experiment_name: VEmotionNet_demo
+losses:
+  MSE:
+    w: 1.0
+  CCC:
+    w: 0.1
+ini_net:
+  local: ''
+  server: ''
+logging:
+  log_dir:
+    local: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/demo_logs
+    server: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/demo_logs
+  tb_log_dir:
+    local: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/demo_logs
+    server: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/demo_logs
+  snapshot_dir:
+    local: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/demo_logs
+    server: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/demo_logs
+test:
+  dataset:
+    data_root:
+      local: D:/YUNJISUAN/神经网络/data/AFEW-VA/crop
+      server: D:/YUNJISUAN/神经网络/data/AFEW-VA/crop
+    test_file_list:
+      local: D:/YUNJISUAN/神经网络/data/AFEW-VA/test_data_with_landmarks.txt
+      server: D:/YUNJISUAN/神经网络/data/AFEW-VA/test_data_with_landmarks.txt
+  cuda_device: 0
+  file_model: D:/YUNJISUAN/神经网络/labs/04_VEmotionNet/logs/VEmotionNet_2D_lab40/VEmotionNet_2D_lab40_iter_2000.model
